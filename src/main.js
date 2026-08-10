@@ -3,6 +3,7 @@ import "./styles.css";
 import Chart from "chart.js/auto";
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
+import { buildGoalsIndex, matchGoalsToProduction, normalizeKey } from "./data.js";
 
 const app = document.querySelector("#app");
 
@@ -142,14 +143,6 @@ const messageEl = $("#app-message");
 Chart.defaults.color = "#94a3b8";
 Chart.defaults.borderColor = "#1e293b";
 
-const normalizeKey = (value) =>
-  String(value ?? "")
-    .trim()
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/\s+/g, " ");
-
 const formatNum = (n) => new Intl.NumberFormat("pt-BR").format(n || 0);
 
 const showMessage = (text, type = "error") => {
@@ -228,9 +221,6 @@ const parseCompetencia = (value) => {
   const monthNames = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
   return { month, year, sort: Number(`${year}${String(month).padStart(2,"0")}`), label: `${monthNames[month - 1] ?? text} ${year}` };
 };
-
-const makeGoalKey = (cnv, bid) =>
-  `${normalizeKey(cnv)}::${normalizeKey(bid)}`;
 
 const validateHeaders = (fields = [], requiredGroups = []) => {
   const normalized = new Set(fields.map(normalizeKey));
@@ -347,11 +337,6 @@ const getFilteredData = () => {
   );
 };
 
-const getGoalsForData = (data) => {
-  const activeKeys = new Set(data.map(item => makeGoalKey(item.cnv, item.bid)));
-  return goalsData.filter(goal => activeKeys.has(makeGoalKey(goal.cnv, goal.bid)));
-};
-
 const updateGoalKpis = (data, total) => {
   const goalEl = $("#kpi-goal");
   const goalCaption = $("#kpi-goal-caption");
@@ -368,7 +353,20 @@ const updateGoalKpis = (data, total) => {
     return;
   }
 
-  const matchingGoals = getGoalsForData(data);
+  let goalMatch;
+  try {
+    goalMatch = matchGoalsToProduction(data, goalsData);
+  } catch (error) {
+    goalEl.textContent = percentEl.textContent = "--";
+    goalCaption.textContent = "Arquivo de metas com duplicidade";
+    statusEl.textContent = "Dados inconsistentes";
+    differenceEl.textContent = "Revise as metas repetidas";
+    statusEl.className = "text-2xl font-extrabold text-rose-400 mt-3 tracking-tight";
+    showMessage(error.message);
+    return;
+  }
+
+  const matchingGoals = goalMatch.matched;
   if (!matchingGoals.length) {
     goalEl.textContent = percentEl.textContent = "--";
     goalCaption.textContent = "Nenhuma meta para o filtro";
@@ -379,12 +377,27 @@ const updateGoalKpis = (data, total) => {
   }
 
   const goalTotal = matchingGoals.reduce((sum, goal) => sum + goal.meta, 0);
+  const missingGoalCount = goalMatch.unmatchedProductionKeyCount;
+  const hasUsableGoal = goalTotal > 0 && missingGoalCount === 0;
+
+  if (!hasUsableGoal) {
+    goalEl.textContent = goalTotal > 0 ? formatNum(goalTotal) : "--";
+    goalCaption.textContent = missingGoalCount
+      ? `${missingGoalCount} combinação(ões) sem meta no filtro`
+      : "Nenhuma meta válida para o filtro";
+    percentEl.textContent = "--";
+    statusEl.textContent = "Sem meta";
+    differenceEl.textContent = "Cadastre a meta CNV / BID para calcular o atingimento";
+    statusEl.className = "text-2xl font-extrabold text-amber-400 mt-3 tracking-tight";
+    return;
+  }
+
   const percent = goalTotal > 0 ? total / goalTotal * 100 : 0;
   const difference = total - goalTotal;
   const status = difference >= 0 ? (difference === 0 ? "Meta atingida" : "Acima da meta") : "Abaixo da meta";
 
   goalEl.textContent = formatNum(goalTotal);
-  goalCaption.textContent = `${matchingGoals.length} meta(s) CNV / BID aplicada(s)`;
+  goalCaption.textContent = `${matchingGoals.length} de ${goalMatch.productionKeyCount} meta(s) CNV / BID aplicada(s)`;
   percentEl.textContent = `${percent.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
   statusEl.textContent = status;
   differenceEl.textContent = `${difference >= 0 ? "+" : ""}${formatNum(difference)} em relação à meta`;
@@ -499,7 +512,7 @@ const parseProductionFile = (file) => new Promise((resolve,reject) => {
       }
 
       const missing = validateHeaders(results.meta.fields, [
-        ["UNIDADE"], ["ESPECIALIDADE"], ["COMPETENCIA","MES"]
+        ["UNIDADE"], ["ESPECIALIDADE"], ["COMPETENCIA","MES"], ["BID", "CATEGORIA"]
       ]);
       if (missing.length) {
         return reject(new Error(`Colunas obrigatórias não encontradas: ${missing.join(", ")}.`));
@@ -507,6 +520,11 @@ const parseProductionFile = (file) => new Promise((resolve,reject) => {
 
       const rows = results.data.map(normalizeProductionRow)
         .filter(item => item.especialidade || item.total > 0);
+
+      const invalidJoinRows = rows.filter(item => !item.cnv || !item.bid);
+      if (invalidJoinRows.length) {
+        return reject(new Error(`${invalidJoinRows.length} registro(s) de produção sem CNV/UNIDADE ou BID/CATEGORIA para cruzar com as metas.`));
+      }
 
       if (!rows.length) return reject(new Error("O CSV não possui registros válidos."));
       resolve(rows);
@@ -529,6 +547,8 @@ const parseGoalsFile = (file) => new Promise((resolve,reject) => {
         bid:String(firstValue(row,["BID","CATEGORIA"]) || "").trim(),
         meta:parseNum(firstValue(row,["META","METAS","VALOR META"]))
       })).filter(item => item.cnv && item.bid);
+
+      buildGoalsIndex(rows);
 
       if (!rows.length) return reject(new Error("O CSV de metas não possui registros válidos."));
       resolve(rows);
@@ -563,7 +583,7 @@ goalsFileInput.addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
   if (!file) return;
 
-  $("#upload-btn-text").textContent = "Carregando...";
+  $("#upload-goals-btn-text").textContent = "Carregando...";
   try {
     goalsData = await parseGoalsFile(file);
     $("#upload-goals-btn-text").textContent = "Alterar Metas CNV";

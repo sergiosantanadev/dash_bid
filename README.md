@@ -46,6 +46,8 @@ Colunas esperadas:
 - `BID` ou `CATEGORIA`
 - `META` ou `METAS` ou `VALOR META`
 
+O cruzamento é feito pela combinação `CNV`/`UNIDADE` + `BID`/`CATEGORIA`, sem distinguir maiúsculas, acentos, espaços duplicados ou traços equivalentes. Uma mesma meta é aplicada uma única vez mesmo que a produção tenha várias linhas para a mesma combinação. Linhas repetidas no arquivo de metas só são aceitas quando possuem exatamente o mesmo valor; valores conflitantes são sinalizados para evitar totais incorretos.
+
 ## Deploy
 
 ### Vercel
