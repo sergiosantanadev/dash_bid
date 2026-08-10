@@ -159,6 +159,7 @@ const showMessage = (text, type = "error") => {
       ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-300"
       : "bg-rose-500/10 border-rose-500/20 text-rose-300"
   }`;
+  messageEl.classList.remove("hidden");
   window.clearTimeout(showMessage.timer);
   showMessage.timer = window.setTimeout(() => messageEl.classList.add("hidden"), 6000);
 };
@@ -214,7 +215,12 @@ const parseCompetencia = (value) => {
   const match = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (!match) {
     const monthYear = text.match(/^(\d{1,2})[\/-](\d{4})$/);
-    if (monthYear) return { month: Number(monthYear[1]), year: Number(monthYear[2]), sort: Number(`${monthYear[2]}${monthYear[1].padStart(2,"0")}`), label: text };
+    if (monthYear) {
+      const month = Number(monthYear[1]);
+      const year = Number(monthYear[2]);
+      const monthNames = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
+      return { month, year, sort: Number(`${year}${String(month).padStart(2,"0")}`), label: `${monthNames[month - 1] ?? text} ${year}` };
+    }
     return { month: null, year: null, sort: Number.MAX_SAFE_INTEGER, label: text };
   }
   const month = Number(match[2]);
@@ -224,7 +230,7 @@ const parseCompetencia = (value) => {
 };
 
 const makeGoalKey = (cnv, bid) =>
-  `${String(cnv).trim().toUpperCase()}::${String(bid).trim().toUpperCase()}`;
+  `${normalizeKey(cnv)}::${normalizeKey(bid)}`;
 
 const validateHeaders = (fields = [], requiredGroups = []) => {
   const normalized = new Set(fields.map(normalizeKey));
@@ -392,7 +398,6 @@ const updateDashboard = () => {
   const total = data.reduce((sum, item) => sum + item.total, 0);
   const weekTotals = [1,2,3,4,5].map(week => data.reduce((sum, item) => sum + item[`semana${week}`], 0));
 
-  // Conta semanas ativas por competência + semana, evitando dividir por apenas 5 quando há vários meses.
   const activeWeekKeys = new Set();
   data.forEach(item => {
     [1,2,3,4,5].forEach(week => {
@@ -558,7 +563,7 @@ goalsFileInput.addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
   if (!file) return;
 
-  $("#upload-goals-btn-text").textContent = "Carregando...";
+  $("#upload-btn-text").textContent = "Carregando...";
   try {
     goalsData = await parseGoalsFile(file);
     $("#upload-goals-btn-text").textContent = "Alterar Metas CNV";
